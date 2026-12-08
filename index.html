@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0d0d">
+<title>Sudoku Solver: решение судоку по скриншоту</title>
+<meta name="description" content="Загрузи скриншот судоку: сайт сам найдёт цифры и покажет решение. Работает без интернета.">
+<meta property="og:title" content="Sudoku Solver">
+<meta property="og:description" content="Решение судоку по скриншоту. Работает офлайн, без серверов.">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+  :root {
+    --bg:#0d0d0d; --surface:#151515; --line:#2c2c2c; --block:#8a8a8a;
+    --text:#ededed; --muted:#8a8a8a; --hover:#262626;
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body {
+    margin:0; min-height:100vh; padding:28px 16px calc(28px + env(safe-area-inset-bottom));
+    background:var(--bg); color:var(--text);
+    font-family:system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display:flex; flex-direction:column; align-items:center; gap:18px;
+  }
+  h1 { margin:0; font-size:15px; font-weight:500; letter-spacing:.12em; text-transform:uppercase; color:var(--muted); }
+  h1 span { color:var(--text); }
+  .beta { font-style:normal; font-size:10px; letter-spacing:.1em; color:var(--muted);
+          border:1px solid #3a3a3a; border-radius:3px; padding:1px 5px; margin-left:8px; vertical-align:middle; }
+
+  #board {
+    display:grid; grid-template-columns:repeat(9,1fr);
+    width:min(92vw,420px); aspect-ratio:1;
+    border:2px solid var(--block); border-radius:4px; overflow:hidden;
+    background:var(--surface);
+  }
+  #board input {
+    width:100%; height:100%; min-width:0; padding:0; border:0; border-radius:0;
+    background:transparent; color:var(--text);
+    text-align:center; font-size:clamp(16px,5.5vw,26px); font-weight:600;
+    font-variant-numeric:tabular-nums;
+    border-right:1px solid var(--line); border-bottom:1px solid var(--line);
+    outline:none; caret-color:var(--text);
+  }
+  #board input:focus { background:var(--hover); }
+  #board input.solved { color:var(--muted); font-weight:400; }
+  #board input.doubt { outline:2px dashed var(--text); outline-offset:-4px; }
+  #board input:nth-child(9n+3), #board input:nth-child(9n+6) { border-right:2px solid var(--block); }
+  #board input:nth-child(n+19):nth-child(-n+27),
+  #board input:nth-child(n+46):nth-child(-n+54) { border-bottom:2px solid var(--block); }
+
+  .row { display:flex; gap:10px; width:min(92vw,420px); }
+  button, label.btn {
+    flex:1; padding:14px 8px; border-radius:4px; border:1px solid #3a3a3a;
+    background:transparent; color:var(--text); font:inherit; font-size:14px; font-weight:500;
+    text-align:center; cursor:pointer;
+  }
+  button:hover, label.btn:hover { background:var(--hover); }
+  button.primary { background:var(--text); border-color:var(--text); color:#0d0d0d; }
+  button.primary:hover { background:#fff; }
+  #status { min-height:20px; font-size:13px; color:var(--muted); }
+  footer { font-size:12px; color:var(--muted); text-align:center; line-height:1.7; }
+  footer a { color:var(--text); text-decoration:underline; text-underline-offset:3px; }
+  [hidden] { display:none !important; }
+
+  /* маленькое окно (картинка в картинке): остаётся только сетка */
+  body.pip { padding:0; gap:0; justify-content:center; }
+  body.pip h1, body.pip .row, body.pip #status, body.pip footer { display:none; }
+  body.pip #board { width:100vw; border-width:1px; border-radius:0; }
+</style>
+</head>
+<body>
+  <h1>Sudoku <span>Solver</span><em class="beta">BETA</em></h1>
+
+  <div id="board"></div>
+  <div id="status"></div>
+
+  <div class="row">
+    <button class="primary" id="solveBtn">Решить</button>
+    <button id="clearBtn">Очистить</button>
+    <button id="demoBtn">Пример</button>
+  </div>
+  <div class="row">
+    <label class="btn" for="file">Загрузить скрин</label>
+    <input type="file" id="file" accept="image/*" hidden>
+  </div>
+  <div class="row" id="pipRow" hidden>
+    <button id="pipBtn">Свернуть в окно</button>
+  </div>
+
+<footer>
+    Всё считается на твоём устройстве: скрин никуда не отправляется.<br>
+    <a href="https://github.com/Kukaaw/sudoku-solver" target="_blank" rel="noopener">Исходный код на GitHub</a>
+  </footer>
+
+<script src="recognizer.js"></script>
+<script>
+// ---------- сетка ----------
+const board = document.getElementById('board');
+const status = document.getElementById('status');
+const cells = [];
+for (let i = 0; i < 81; i++) {
+  const inp = document.createElement('input');
+  inp.inputMode = 'numeric'; inp.maxLength = 1;
+  inp.addEventListener('input', () => {
+    inp.value = inp.value.replace(/[^1-9]/g, '');
+    inp.classList.remove('solved','doubt');
+    if (inp.value && i < 80) cells[i + 1].focus();
+  });
+  board.appendChild(inp); cells.push(inp);
+}
+
+// ---------- решатель (бэктрекинг + битовые маски) ----------
+function solve(grid) {
+  const rows = Array(9).fill(0), cols = Array(9).fill(0), boxes = Array(9).fill(0);
+  const bi = i => Math.floor(i / 27) * 3 + Math.floor((i % 9) / 3);
+  for (let i = 0; i < 81; i++) {
+    const v = grid[i];
+    if (!v) continue;
+    const bit = 1 << v, r = Math.floor(i / 9), c = i % 9, b = bi(i);
+    if ((rows[r] | cols[c] | boxes[b]) & bit) return false; // конфликт в условии
+    rows[r] |= bit; cols[c] |= bit; boxes[b] |= bit;
+  }
+  function go() {
+    let best = -1, bestMask = 0, bestCount = 10;
+    for (let i = 0; i < 81; i++) {
+      if (grid[i]) continue;
+      const used = rows[Math.floor(i / 9)] | cols[i % 9] | boxes[bi(i)];
+      const free = ~used & 0x3FE;
+      let n = 0; for (let m = free; m; m &= m - 1) n++;
+      if (n < bestCount) { best = i; bestMask = free; bestCount = n; if (n === 0) return false; }
+    }
+    if (best === -1) return true;
+    const r = Math.floor(best / 9), c = best % 9, b = bi(best);
+    for (let v = 1; v <= 9; v++) {
+      const bit = 1 << v;
+      if (!(bestMask & bit)) continue;
+      grid[best] = v; rows[r] |= bit; cols[c] |= bit; boxes[b] |= bit;
+      if (go()) return true;
+      grid[best] = 0; rows[r] &= ~bit; cols[c] &= ~bit; boxes[b] &= ~bit;
+    }
+    return false;
+  }
+  return go();
+}
+
+function runSolve() {
+  const grid = cells.map(c => +c.value || 0);
+  const given = grid.map(v => v !== 0);
+  if (given.filter(Boolean).length < 17) { status.textContent = 'Слишком мало цифр'; return; }
+  const t = performance.now();
+  if (solve(grid)) {
+    grid.forEach((v, i) => {
+      cells[i].value = v;
+      cells[i].classList.toggle('solved', !given[i]);
+    });
+    status.textContent = `Решено за ${(performance.now() - t).toFixed(1)} мс`;
+  } else {
+    status.textContent = 'Решения нет: проверь цифры (пунктиром выделены сомнительные)';
+  }
+}
+document.getElementById('solveBtn').onclick = runSolve;
+
+document.getElementById('clearBtn').onclick = () => {
+  cells.forEach(c => { c.value = ''; c.classList.remove('solved','doubt'); });
+  status.textContent = '';
+};
+
+// ---------- пример ----------
+document.getElementById('demoBtn').onclick = () => {
+  const demo = '105002000940000000080003509000086200074000890006930000709500030000000012000600907';
+  cells.forEach((c, i) => {
+    c.value = demo[i] === '0' ? '' : demo[i];
+    c.classList.remove('solved', 'doubt');
+  });
+  runSolve();
+};
+
+// ---------- загрузка скрина: распознать и сразу решить ----------
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const img = new Image();
+  img.onload = () => {
+    const cv = document.createElement('canvas');
+    cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0);
+    URL.revokeObjectURL(img.src);
+    const res = SudokuRecognizer.recognize(ctx.getImageData(0, 0, cv.width, cv.height));
+    if (!res) { status.textContent = 'Сетку не нашёл. Нужен скрин с полем целиком'; return; }
+    cells.forEach((c, i) => {
+      c.value = res.grid[i] || '';
+      c.classList.remove('solved', 'doubt');
+      if (res.grid[i] && res.conf[i] < 0.08) c.classList.add('doubt');
+    });
+    runSolve();
+  };
+  img.onerror = () => { status.textContent = 'Не удалось открыть картинку'; };
+  img.src = URL.createObjectURL(f);
+  e.target.value = '';
+};
+
+// ---------- картинка в картинке (работает только в Android-приложении) ----------
+if (window.Android) {
+  document.getElementById('pipRow').hidden = false;
+  document.getElementById('pipBtn').onclick = () => Android.enterPip();
+}
+
+// ---------- офлайн (для браузера) ----------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
